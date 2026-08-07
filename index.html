@@ -980,7 +980,7 @@ nav.scrolled{background:#0a0a10;box-shadow:none}
 .genre-tile::before{content:'';position:absolute;inset:0;background:linear-gradient(0deg,rgba(4,4,8,.92) 10%,rgba(4,4,8,.25) 65%,transparent)}
 .genre-tile-label{position:absolute;left:14px;bottom:12px;z-index:2;font-size:16px;font-weight:800;letter-spacing:-.02em}
 .genre-tile-link{position:absolute;left:14px;bottom:-24px;z-index:2;font-size:11px;font-weight:700;color:#ff9b9b;opacity:0;transition:.25s}
-.genre-tile:hover .genre-tile-link{bottom:-6px;opacity:1}
+.genre-tile:hover .genre-tile-link{bottom:6px;opacity:1}
 .network-tile-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:12px}
 .network-tile{aspect-ratio:16/9.5;border-radius:12px;border:1px solid var(--border);background:#0d0d18;display:flex;align-items:center;justify-content:center;padding:14px;cursor:pointer;transition:transform .25s var(--ease-out),border-color .25s}
 .network-tile-fallback{font-size:13px;font-weight:800;color:var(--text2);text-align:center;letter-spacing:-.01em}
@@ -990,6 +990,7 @@ nav.scrolled{background:#0a0a10;box-shadow:none}
 .studio-tile{aspect-ratio:16/8;border-radius:12px;background:#eef0f2;display:flex;align-items:center;justify-content:center;padding:20px 16px;cursor:pointer;border:1px solid rgba(0,0,0,.06);transition:transform .25s var(--ease-out),box-shadow .25s,background .25s}
 .studio-tile:hover{transform:translateY(-4px);box-shadow:0 16px 34px rgba(0,0,0,.4);background:#fff}
 .studio-tile-word{font-weight:900;letter-spacing:-.02em;text-align:center;line-height:1.15;color:#171717;font-size:15px}
+.studio-tile img{max-width:100%;max-height:100%;object-fit:contain}
 .collection-card{flex:0 0 300px;position:relative;height:170px;border-radius:14px;overflow:hidden;cursor:pointer;border:1px solid var(--border);background:#111120 center/cover;transition:transform .3s var(--ease-out)}
 .collection-card:hover{transform:translateY(-5px)}
 .collection-card::before{content:'';position:absolute;inset:0;background:linear-gradient(0deg,rgba(3,3,6,.94) 15%,rgba(3,3,6,.15) 60%,transparent)}
@@ -2681,8 +2682,11 @@ function switchTrendingTab(type,btn){
 const MOVIE_GENRES={28:'Action',35:'Comedy',18:'Drama',27:'Horror',878:'Sci-Fi',10749:'Romance',16:'Animation',53:'Thriller',14:'Fantasy',9648:'Mystery'};
 const TV_GENRES={10759:'Action & Adventure',35:'Comedy',18:'Drama',9648:'Mystery',10765:'Sci-Fi & Fantasy',80:'Crime',99:'Documentary',10751:'Family',10762:'Kids',16:'Animation'};
 const NETWORKS=[
-  {id:8,name:'Netflix'},{id:337,name:'Disney+'},{id:9,name:'Prime Video'},{id:1899,name:'Max'},
-  {id:350,name:'Apple TV+'},{id:15,name:'Hulu'},{id:283,name:'Crunchyroll'},{id:531,name:'Paramount+'}
+  {ids:[8],name:'Netflix'},{ids:[337],name:'Disney+'},
+  {ids:[9,119],name:'Prime Video'}, // TMDB/JustWatch list Amazon under 2 duplicate provider ids - only one has data per region, so we check both
+  {ids:[1899],name:'Max'},{ids:[350],name:'Apple TV+'},
+  {name:'Stan'}, // Hulu isn't offered in Australia so it never had a logo/results here - Stan's real id is resolved live below instead of guessing a number
+  {ids:[283],name:'Crunchyroll'},{ids:[531],name:'Paramount+'}
 ];
 const STUDIOS=[
   {id:420,name:'Marvel Studios'},{id:3,name:'Pixar'},{id:2,name:'Walt Disney Pictures'},
@@ -2695,7 +2699,7 @@ let browseGenreType='movie';
 async function initBrowsePage(){
   await renderGenreTiles();
   await renderNetworkTiles();
-  renderStudioTiles();
+  await renderStudioTiles();
   loadCollectionsRow();
   loadDecadeRow('decade-2020-row',2020,2029);
   loadDecadeRow('decade-2010-row',2010,2019);
@@ -2735,27 +2739,41 @@ async function renderGenreTiles(){
 async function renderNetworkTiles(){
   const grid=document.getElementById('browse-network-grid');
   grid.innerHTML='<div class="loader" style="grid-column:1/-1"><div class="spinner"></div></div>';
-  let logoMap={};
+  let logoMap={},nameMap={};
   try{
     const d=await api('/watch/providers/movie',{watch_region:'AU'});
-    (d.results||[]).forEach(p=>{logoMap[p.provider_id]=p.logo_path;});
+    (d.results||[]).forEach(p=>{logoMap[p.provider_id]=p.logo_path;nameMap[(p.provider_name||'').toLowerCase()]=p;});
   }catch(e){}
   grid.innerHTML='';
   NETWORKS.forEach(n=>{
     const tile=document.createElement('div');tile.className='network-tile';tile.title=n.name;
-    const logo=logoMap[n.id];
+    let ids=(n.ids||[]).slice();
+    let logo=ids.map(id=>logoMap[id]).find(Boolean);
+    if(!ids.length){ // no fixed id on file - look it up live by name instead of guessing one
+      const match=nameMap[n.name.toLowerCase()];
+      if(match){ids=[match.provider_id];logo=match.logo_path;}
+    }
     tile.innerHTML=logo?`<img src="${imgUrl(logo,'w200')}" alt="${n.name}" loading="lazy">`:`<div class="network-tile-fallback">${n.name}</div>`;
-    tile.onclick=()=>browseProviderResults(n.id,n.name);
+    tile.onclick=()=>{
+      if(!ids.length){toast(`${n.name} isn't available in your region right now`,'⚠');return;}
+      browseProviderResults(ids.join('|'),n.name);
+    };
     grid.appendChild(tile);
   });
 }
 
-function renderStudioTiles(){
+async function renderStudioTiles(){
   const grid=document.getElementById('browse-studio-grid');
+  grid.innerHTML='<div class="loader" style="grid-column:1/-1"><div class="spinner"></div></div>';
+  const tiles=await Promise.all(STUDIOS.map(async s=>{
+    let logo='';
+    try{const d=await api(`/company/${s.id}`);logo=d.logo_path||'';}catch(e){}
+    return{...s,logo};
+  }));
   grid.innerHTML='';
-  STUDIOS.forEach(s=>{
+  tiles.forEach(s=>{
     const tile=document.createElement('div');tile.className='studio-tile';tile.title=s.name;
-    tile.innerHTML=`<div class="studio-tile-word">${s.name}</div>`;
+    tile.innerHTML=s.logo?`<img src="${imgUrl(s.logo,'w200')}" alt="${s.name}" loading="lazy">`:`<div class="studio-tile-word">${s.name}</div>`;
     tile.onclick=()=>browseStudioResults(s.id,s.name);
     grid.appendChild(tile);
   });
